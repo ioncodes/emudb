@@ -16,8 +16,15 @@
 #include <fmt/format.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <mutex>
 #include <span>
+#include <thread>
 #include <vector>
 
 namespace yscreen {
@@ -132,6 +139,68 @@ WorkerResult run_worker(const WorkerOptions& opts) {
     saturn->Reset(true);
     saturn->LoadDisc(std::move(disc));
 
+    // Watchdog. RunFrame() can hang inside the core (e.g. NBA Jam TE (J)
+    // T-8102G never returns from it after ~1450 frames), so a deadline check
+    // in the main loop isn't enough: a separate thread watches progress and,
+    // on stall/overrun, reports what was captured and terminates the process
+    // with exit 0 so the frames already on disk are kept.
+    using Clock = std::chrono::steady_clock;
+    const auto run_start = Clock::now();
+    std::atomic<std::int64_t> last_progress_ns{run_start.time_since_epoch().count()};
+    std::atomic<int> frames_written{0};
+    std::atomic<int> frames_run{0};
+    std::mutex png_mutex; // held while a PNG is being written, so we never exit mid-write
+    std::mutex wd_mutex;
+    std::condition_variable wd_cv;
+    bool wd_done = false;
+
+    std::thread watchdog([&] {
+        std::unique_lock lk{wd_mutex};
+        while (!wd_done) {
+            wd_cv.wait_for(lk, std::chrono::seconds(1));
+            if (wd_done)
+                break;
+            const auto now = Clock::now();
+            const auto since_start = std::chrono::duration_cast<std::chrono::seconds>(now - run_start).count();
+            const auto since_progress = std::chrono::duration_cast<std::chrono::seconds>(
+                                            now.time_since_epoch() - Clock::duration{last_progress_ns.load()})
+                                            .count();
+            const char* reason = nullptr;
+            if (opts.stall_seconds > 0 && since_progress >= opts.stall_seconds)
+                reason = "stalled";
+            else if (opts.max_seconds > 0 && since_start >= opts.max_seconds)
+                reason = "overran";
+            if (!reason)
+                continue;
+
+            std::lock_guard png_lk{png_mutex};
+            fmt::print(stderr,
+                       "[worker] watchdog: emulation {} (frame {}, {}s since last frame, {}s total); "
+                       "keeping {} frame(s) already written\n",
+                       reason, frames_run.load(), since_progress, since_start, frames_written.load());
+            fmt::print(stderr, "[worker] game_id={} title=\"{}\" frames={}\n", result.game_id, result.game_title,
+                       frames_written.load());
+            std::fflush(stderr);
+            std::fflush(stdout);
+            // The main thread is stuck inside the core; we can't unwind it.
+            std::_Exit(0);
+        }
+    });
+    struct WatchdogStop {
+        std::mutex& m;
+        std::condition_variable& cv;
+        bool& done;
+        std::thread& t;
+        ~WatchdogStop() {
+            {
+                std::lock_guard lk{m};
+                done = true;
+            }
+            cv.notify_all();
+            t.join();
+        }
+    } watchdog_stop{wd_mutex, wd_cv, wd_done, watchdog};
+
     const int framerate = (saturn->GetVideoStandard() == ymir::core::config::sys::VideoStandard::PAL) ? 50 : 60;
     const int frames_per_iter = std::max(1, static_cast<int>(framerate * opts.seconds_per_iteration));
 
@@ -145,6 +214,8 @@ WorkerResult run_worker(const WorkerOptions& opts) {
         for (int f = 0; f < frames_per_iter; ++f) {
             saturn->RunFrame();
             ++cumulative_frame;
+            frames_run.store(cumulative_frame);
+            last_progress_ns.store(Clock::now().time_since_epoch().count());
         }
 
         const bool capture_this_iter =
@@ -158,8 +229,10 @@ WorkerResult run_worker(const WorkerOptions& opts) {
             continue;
 
         const auto path = opts.out_dir / fmt::format("{}.png", cumulative_frame);
+        std::lock_guard png_lk{png_mutex};
         if (write_png(path, state.fb.pixels.data(), state.fb.width, state.fb.height)) {
             ++result.frames_written;
+            frames_written.store(result.frames_written);
         } else {
             fmt::print(stderr, "[{}] failed to write {}\n", result.game_id, path.string());
         }

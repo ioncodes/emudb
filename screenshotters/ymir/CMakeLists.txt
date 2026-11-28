@@ -32,7 +32,8 @@ add_library(yscreen-driver STATIC
     src/file_io.cpp
 )
 target_include_directories(yscreen-driver PUBLIC src)
-target_link_libraries(yscreen-driver PUBLIC ymir::ymir-core)
+find_package(Threads REQUIRED)
+target_link_libraries(yscreen-driver PUBLIC ymir::ymir-core Threads::Threads)
 
 add_executable(ymir-screenshotter-worker
     src/worker.cpp

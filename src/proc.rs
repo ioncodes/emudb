@@ -97,7 +97,7 @@ pub fn run_checked(
 
 /// Like [`run_checked`], but if `timeout` elapses before the process exits, the
 /// container named `kill_container` is force-stopped via `docker kill` and the
-/// call fails instead of blocking forever.
+/// call fails with [`JobError::RunTimeout`] instead of blocking forever.
 #[allow(clippy::too_many_arguments)]
 pub fn run_checked_with_timeout(
     program: &str,
@@ -170,7 +170,7 @@ pub fn run_checked_with_timeout(
             "[timeout] killed after {}s, exit {status}\n",
             timeout.as_secs()
         )?;
-        return Err(err(format!(
+        return Err(JobError::RunTimeout(format!(
             "`{program}` timed out after {}s and was killed (see {})",
             timeout.as_secs(),
             log_path.display()

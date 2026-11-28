@@ -6,6 +6,7 @@
 
 #include <fmt/format.h>
 
+#include <exception>
 #include <filesystem>
 #include <string>
 #include <string_view>
@@ -14,7 +15,7 @@ namespace {
 
 void print_usage(const char* arg0) {
     fmt::print(stderr,
-               "usage: {} (--ipl <file> | --ipl-dir <dir>) --disc <path> --out <dir>\n",
+               "usage: {} (--ipl <file> | --ipl-dir <dir>) --disc <path> --out <dir> [--max-seconds N] [--stall-seconds N]\n",
                arg0);
 }
 
@@ -41,7 +42,7 @@ bool probe_area_codes(const std::filesystem::path& disc_path, ymir::media::AreaC
 }
 
 int main(int argc, char** argv) {
-    std::string ipl_str, ipl_dir_str, disc_str, out_str;
+    std::string ipl_str, ipl_dir_str, disc_str, out_str, max_seconds_str, stall_seconds_str;
 
     for (int i = 1; i < argc; ++i) {
         if (parse_arg(i, argc, argv, "--ipl", ipl_str))
@@ -51,6 +52,10 @@ int main(int argc, char** argv) {
         if (parse_arg(i, argc, argv, "--disc", disc_str))
             continue;
         if (parse_arg(i, argc, argv, "--out", out_str))
+            continue;
+        if (parse_arg(i, argc, argv, "--max-seconds", max_seconds_str))
+            continue;
+        if (parse_arg(i, argc, argv, "--stall-seconds", stall_seconds_str))
             continue;
 
         fmt::print(stderr, "unknown argument: {}\n", argv[i]);
@@ -90,6 +95,15 @@ int main(int argc, char** argv) {
     opts.ipl_path = std::move(ipl_path);
     opts.disc_path = disc_str;
     opts.out_dir = out_str;
+    try {
+        if (!max_seconds_str.empty())
+            opts.max_seconds = std::stoi(max_seconds_str);
+        if (!stall_seconds_str.empty())
+            opts.stall_seconds = std::stoi(stall_seconds_str);
+    } catch (const std::exception&) {
+        fmt::print(stderr, "--max-seconds/--stall-seconds must be integers\n");
+        return 2;
+    }
 
     std::error_code ec;
     std::filesystem::create_directories(opts.out_dir, ec);

@@ -27,6 +27,11 @@ pub enum JobError {
     #[error("docker run failed: {0}")]
     DockerRun(String),
 
+    /// A per-game container exceeded its wall-clock budget and was killed.
+    /// Non-fatal for the job: the game is skipped and the batch continues.
+    #[error("docker run timed out: {0}")]
+    RunTimeout(String),
+
     #[error("post-processing failed: {0}")]
     PostProcess(String),
 
@@ -54,6 +59,7 @@ impl JobError {
             JobError::Archive(_) => "archive",
             JobError::DockerBuild(_) => "build",
             JobError::DockerRun(_) => "run",
+            JobError::RunTimeout(_) => "run_timeout",
             JobError::PostProcess(_) => "postprocess",
             JobError::OutputValidation(_) => "output_validation",
             JobError::Upload(_) => "upload",

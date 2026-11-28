@@ -183,7 +183,7 @@ fn run_stages(
     if !skipped_ids.is_empty() {
         status.games_skipped = Some(skipped_ids.len() as u32);
         status.message = Some(format!(
-            "skipped {} game(s) with no usable frames: {}",
+            "skipped {} game(s) with no usable frames or that timed out (see run.log): {}",
             skipped_ids.len(),
             skipped_ids.join(", ")
         ));
@@ -376,7 +376,8 @@ fn run_and_postprocess(
     output_mode: crate::config::OutputMode,
     ppcfg: &crate::config::PostProcessConfig,
 ) -> JobResult<(String, bool)> {
-    docker::run_screenshotter_one(
+    let staged = Path::new("/staging").join(job_id).join(&game.id);
+    match docker::run_screenshotter_one(
         emu,
         job_id,
         &game.id,
@@ -385,7 +386,23 @@ fn run_and_postprocess(
         secret_root,
         tag,
         run_log,
-    )?;
+    ) {
+        Ok(()) => {}
+        Err(JobError::RunTimeout(msg)) => {
+            // A single hung game must not sink the whole batch. The container
+            // was killed mid-run, so any PNG on disk may be truncated: drop
+            // the game's output entirely and report it as skipped.
+            log_append(
+                run_log,
+                &format!("[{}] timed out — skipping game: {msg}", game.id),
+            );
+            let _ = std::fs::remove_dir_all(output_root.join(&game.id));
+            let _ = std::fs::remove_dir_all(&staged);
+            log_append(roms_log, &format!("freed staged inputs for {}", game.id));
+            return Ok((game.id.clone(), false));
+        }
+        Err(e) => return Err(e),
+    }
 
     let mut sink = |l: &str| log_append(run_log, l);
     let produced = postprocess::postprocess_output(
@@ -397,7 +414,7 @@ fn run_and_postprocess(
     )?
     .is_empty();
 
-    let _ = std::fs::remove_dir_all(Path::new("/staging").join(job_id).join(&game.id));
+    let _ = std::fs::remove_dir_all(&staged);
     log_append(roms_log, &format!("freed staged inputs for {}", game.id));
 
     Ok((game.id.clone(), produced))
